@@ -101,6 +101,9 @@ export async function toInstagramSafeImage(url: string, wpCreds?: WpCreds | null
 // infodemic_auto와 별개 예산, 아보다는 트렌드글과 별개 예산) 받는 양이
 // 과거처럼 과다해지지 않게 함.
 const SITE_DAILY_CAP = 3;
+// 2026-12-02 사용자 확정: 투데이즈(2days.kr)만 하루 20건. 나머지 사이트는 그대로 3건.
+const SITE_DAILY_CAP_BY_HOST: Record<string, number> = { '2days.kr': 20 };
+const capFor = (siteUrl: string) => SITE_DAILY_CAP_BY_HOST[siteUrl.replace(/^https?:\/\//, '').replace(/\/.*$/, '')] ?? SITE_DAILY_CAP;
 // 티스토리도 막혔을 때 순서대로 시도할 사이트(각자 이 리라이트 발행 몫만 3건 캡)
 const OVERFLOW_CHAIN = ['https://miracool.co.kr', 'https://aboda.kr', 'https://2days.kr'];
 
@@ -109,11 +112,11 @@ async function siteDailyCapReached(admin: ReturnType<typeof createAdminClient>, 
   const { count, error } = await admin.from('bossai_rewrite_articles').select('id', { count: 'exact', head: true })
     .eq('status', 'published').gte('published_at', kstMidnightUtc).like('published_urls->>wordpress', `${siteUrl}/%`);
   if (error) return true; // 세어 보지 못하면 상한을 지키는 쪽으로
-  return (count ?? 0) >= SITE_DAILY_CAP;
+  return (count ?? 0) >= capFor(siteUrl);
 }
 
 // 2days.kr이 캡에 걸렸을 때 미라쿨→아보다 순으로 자리 있는 곳을 찾는다.
-// 전부 캡에 걸렸으면 null(호출 측이 티스토리로 폴백).
+// 전부 캡에 걸렸으면 null(그 글은 사이트에 올리지 않는다).
 async function findOverflowSite(
   admin: ReturnType<typeof createAdminClient>,
 ): Promise<{ site_url: string; wp_username: string; app_password: string } | null> {
@@ -124,25 +127,6 @@ async function findOverflowSite(
     if (site) return site;
   }
   return null;
-}
-
-async function publishRewrittenToTistory(
-  admin: ReturnType<typeof createAdminClient>,
-  userId: string,
-  article: { title: string; content: string; representative_image_url: string | null },
-): Promise<string> {
-  const { data: conn } = await admin.from('tistory_connections').select('id').eq('user_id', userId).eq('is_active', true).limit(1).single();
-  if (!conn) throw new Error('티스토리 연결 없음');
-  const body = (article.representative_image_url ? `<p><img src="${article.representative_image_url}" alt="${article.title.replace(/"/g, '')}"></p>\n` : '') + article.content;
-  const res = await fetch(`${process.env.NEXT_PUBLIC_APP_URL || 'https://loov.co.kr'}/api/tistory/publish`, {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${process.env.CRON_SECRET}` },
-    body: JSON.stringify({ user_id: userId, blog_id: conn.id, title: article.title, content: body, is_publish: true }),
-    signal: AbortSignal.timeout(90_000),
-  });
-  const d = await res.json().catch(() => ({})) as { url?: string; error?: string };
-  if (!res.ok || !d.url) throw new Error(`티스토리 발행 실패: ${d.error || `HTTP ${res.status}`}`);
-  return d.url;
 }
 
 /** 플랫폼별 후킹 캡션 생성 — URL은 절대 포함하지 않음(댓글/링크는 따로 붙임) */
@@ -203,17 +187,9 @@ export async function publishRewrittenArticle(
       .eq('id', wpSiteId)
       .single();
     if (site) {
-      // 2days.kr은 하루 3건 캡 — 꽉 차면 티스토리(하루 15건 한도)로, 티스토리도
-      // 막히면 미라쿨→아보다→2days.kr 순으로 빈 자리를 찾는다.
+      // 2days.kr은 하루 20건 캡 — 꽉 차면 미라쿨→아보다 순으로 빈 자리를 찾는다(티스토리는 2026-12-02 사용자 요청으로 제외).
       const needsOverflow = /^https:\/\/2days\.kr\/?$/.test(site.site_url) && await siteDailyCapReached(admin, site.site_url);
-      let target: { site_url: string; wp_username: string; app_password: string } | null = needsOverflow ? null : site;
-      if (needsOverflow) {
-        try {
-          wordpressUrl = await publishRewrittenToTistory(admin, userId, article);
-        } catch {
-          target = await findOverflowSite(admin); // 티스토리도 막힘 — 분산 사이트로
-        }
-      }
+      const target: { site_url: string; wp_username: string; app_password: string } | null = needsOverflow ? await findOverflowSite(admin) : site;
       if (target) {
         wpCreds = { url: target.site_url, username: target.wp_username, appPassword: target.app_password };
         // 외부 백링크(핀터레스트/미디엄)가 정책상 막혀서, LOOV 소유 사이트끼리라도
