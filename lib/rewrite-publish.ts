@@ -101,8 +101,8 @@ export async function toInstagramSafeImage(url: string, wpCreds?: WpCreds | null
 // infodemic_auto와 별개 예산, 아보다는 트렌드글과 별개 예산) 받는 양이
 // 과거처럼 과다해지지 않게 함.
 const SITE_DAILY_CAP = 3;
-// 2026-12-02 사용자 확정: 투데이즈(2days.kr)만 하루 20건. 나머지 사이트는 그대로 3건.
-const SITE_DAILY_CAP_BY_HOST: Record<string, number> = { '2days.kr': 20 };
+// 2026-12-02 사용자 확정: 투데이즈(2days.kr) 하루 20건, 미라쿨·아보다 각 5건. 셋 다 차면 한도와 상관없이 투데이즈로 순환(SNS만 나가고 사이트엔 안 올라가는 일 방지).
+const SITE_DAILY_CAP_BY_HOST: Record<string, number> = { '2days.kr': 20, 'miracool.co.kr': 5, 'aboda.kr': 5 };
 const capFor = (siteUrl: string) => SITE_DAILY_CAP_BY_HOST[siteUrl.replace(/^https?:\/\//, '').replace(/\/.*$/, '')] ?? SITE_DAILY_CAP;
 // 티스토리도 막혔을 때 순서대로 시도할 사이트(각자 이 리라이트 발행 몫만 3건 캡)
 const OVERFLOW_CHAIN = ['https://miracool.co.kr', 'https://aboda.kr', 'https://2days.kr'];
@@ -116,7 +116,7 @@ async function siteDailyCapReached(admin: ReturnType<typeof createAdminClient>, 
 }
 
 // 2days.kr이 캡에 걸렸을 때 미라쿨→아보다 순으로 자리 있는 곳을 찾는다.
-// 전부 캡에 걸렸으면 null(그 글은 사이트에 올리지 않는다).
+// 전부 캡에 걸렸으면 null(호출 측이 투데이즈로 되돌려 올린다).
 async function findOverflowSite(
   admin: ReturnType<typeof createAdminClient>,
 ): Promise<{ site_url: string; wp_username: string; app_password: string } | null> {
@@ -189,7 +189,8 @@ export async function publishRewrittenArticle(
     if (site) {
       // 2days.kr은 하루 20건 캡 — 꽉 차면 미라쿨→아보다 순으로 빈 자리를 찾는다(티스토리는 2026-12-02 사용자 요청으로 제외).
       const needsOverflow = /^https:\/\/2days\.kr\/?$/.test(site.site_url) && await siteDailyCapReached(admin, site.site_url);
-      const target: { site_url: string; wp_username: string; app_password: string } | null = needsOverflow ? await findOverflowSite(admin) : site;
+      // 투데이즈가 차면 미라쿨→아보다, 그것도 다 차면 다시 투데이즈(한도 초과 허용)로 순환
+      const target: { site_url: string; wp_username: string; app_password: string } | null = needsOverflow ? (await findOverflowSite(admin)) ?? site : site;
       if (target) {
         wpCreds = { url: target.site_url, username: target.wp_username, appPassword: target.app_password };
         // 외부 백링크(핀터레스트/미디엄)가 정책상 막혀서, LOOV 소유 사이트끼리라도
