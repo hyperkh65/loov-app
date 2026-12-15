@@ -545,6 +545,7 @@ async function generateTextRaw(
           // 다음 키로 넘어가서 9개 키를 예산 안에서 최대한 많이 시도
           if ((e as Error).name === 'TimeoutError') { exhaustedOllamaKeys.set(key, Date.now() + 5 * 60_000); break; }
           if (/Ollama 429[\s\S]*usage limit/.test(String(e))) { exhaustedOllamaKeys.set(key, Date.now() + 3600_000); break; }
+          if (/Ollama 402/.test(String(e))) { exhaustedOllamaKeys.set(key, Date.now() + 3600_000); break; } // 크레딧 필요(402)는 같은 키로 다른 모델을 시도해도 동일 — 1시간 건너뜀
           continue;
         }
       }
@@ -688,6 +689,7 @@ async function generateTextRaw(
     // 블로그 본문은 Ollama → Gemini 순으로만 폴백(NVIDIA는 한국어 품질·영어 혼입 문제로 제외)(Claude/OpenAI 등 유료 경로는 쓰지 않음)
     // Cloudflare 무료 할당량은 대표이미지 생성(flux) 전용 — 본문 생성엔 안 씀(사용자 확정 2026-10-03)
     if (!groqTried) { const q = clean(await tryGroq()); if (q) return q; } // Ollama 고갈 시 Groq → Gemini 순
+    if (preferModel === 'groq') { const ol = clean(await tryOllama('qwen3')); if (ol) return ol; } // groq 우선 지정: Groq 실패 시 Ollama로 이어서(2026-12-16 사용자 지시: Groq → Ollama)
     // Groq 다음 OpenRouter 무료 nemotron(장문 테스트 통과 모델, ultra 우선) → 마지막 Gemini (2026-10-09 사용자 지시: Gemini보다 우선)
     const o = clean(await tryOpenRouter(OPENROUTER_FALLBACK_MODELS));
     if (o) return o;
