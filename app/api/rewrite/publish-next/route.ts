@@ -18,6 +18,7 @@ import { NextRequest, NextResponse } from 'next/server';
 import { createAdminClient, createClient } from '@/lib/supabase-server';
 import { publishRewrittenArticle, getSnsAccountRouting } from '@/lib/rewrite-publish';
 import { PRIORITY_SOURCE_IDS } from '@/lib/rewrite-priority-sources';
+import { isStale, loadSourceNames, maxCutoffIso, sourceTier } from '@/lib/rewrite-freshness';
 import { SLOT_WAIT_ERROR } from '@/lib/scheduler/blog-runner';
 
 export const maxDuration = 200; // self-hosted라 실제 강제는 안 되지만 auto-run의 fetch 타임아웃과 맞춤
@@ -125,14 +126,18 @@ async function accountGroupForSource(sourceId: string | null): Promise<string> {
 }
 
 async function pickNextArticle(supabase: ReturnType<typeof createAdminClient>, ownerId: string, skipGroups: Set<string> = new Set()): Promise<ArticleRow | { waitMinutes: number } | null> {
-  const { data: readyArticles } = await supabase
+  // 신선도: 뉴스형 3일 / 정부자료 14일이 지난 ready는 발행 대상에서 제외(삭제하지 않고 보관). 조회도 14일 안으로 좁혀 1000행 제한을 피함.
+  const srcNames = await loadSourceNames(supabase, ownerId);
+  const { data: readyAll } = await supabase
     .from('bossai_rewrite_articles')
     .select('id, source_id, created_at')
     .eq('user_id', ownerId)
     .eq('status', 'ready')
-    .order('created_at', { ascending: true });
+    .gte('created_at', maxCutoffIso())
+    .order('created_at', { ascending: false });
+  const readyArticles = (readyAll || []).filter((a) => !isStale(a.created_at, srcNames.get(a.source_id || '')));
 
-  if (!readyArticles?.length) return null;
+  if (!readyArticles.length) return null;
 
   // 최근 발행된 글들로 그룹별 "마지막 발행 시각"을 근사 — 그룹 자체가 컬럼이
   // 아니라 소스→그룹 매핑을 거쳐야 해서 SQL로 바로 집계가 안 됨. 그룹이 3개뿐이고
@@ -175,14 +180,15 @@ async function pickNextArticle(supabase: ReturnType<typeof createAdminClient>, o
   const chosenGroup = ready[0].group;
   const inGroup = readyWithGroup.filter((a) => a.group === chosenGroup)
     .sort((a, b) => {
-      const pa = PRIORITY_SOURCE_IDS.has(a.source_id || '');
-      const pb = PRIORITY_SOURCE_IDS.has(b.source_id || '');
-      if (pa !== pb) return pa ? -1 : 1;
+      // 핵심 소스 → 연예·이슈 소스 → 정부 자료 순(수익 글이 슬롯을 먼저 받음)
+      const ta = sourceTier(a.source_id, srcNames.get(a.source_id || ''));
+      const tb = sourceTier(b.source_id, srcNames.get(b.source_id || ''));
+      if (ta !== tb) return ta - tb;
       // 같은 그룹 안에선 소스별 돌아가며(infolife 적체가 yoosol/yoonfree를 밀어내지 않게)
       const la = lastPublishedAtBySource.get(a.source_id || '') || '0';
       const lb = lastPublishedAtBySource.get(b.source_id || '') || '0';
       if (la !== lb) return la < lb ? -1 : 1;
-      return a.created_at < b.created_at ? -1 : 1;
+      return a.created_at < b.created_at ? 1 : -1; // 최신 글부터
     });
   const chosenId = inGroup[0].id;
 

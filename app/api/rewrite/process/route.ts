@@ -93,12 +93,17 @@ export async function POST(req: NextRequest) {
     // 수십 개씩 쌓인 소스)가 큐를 계속 독점해서 다른 소스의 새 글이 몇 시간이고
     // 뒤로 밀리는 문제가 실사용 중 확인됨 — 소스별로 "가장 최근에 처리된 시각"이
     // 오래된(=한동안 순서를 못 받은) 소스부터 우선 배정하는 라운드로빈으로 변경
-    const { data: pendingBySource } = await supabase
+    // 신선도: 오래된 pending(뉴스형 3일/정부자료 14일 초과)은 건너뜀(삭제 안 함). 조회도 14일 안으로 좁혀 1000행 제한 때문에 최신 글이 안 보이던 문제를 막음.
+    const { loadSourceNames, isStale, maxCutoffIso, staleCutoffIso } = await import('@/lib/rewrite-freshness');
+    const srcNames = await loadSourceNames(supabase, ownerId);
+    const { data: pendingAll } = await supabase
       .from('bossai_rewrite_articles')
       .select('source_id, created_at')
       .eq('user_id', ownerId)
       .eq('status', 'pending')
+      .gte('created_at', maxCutoffIso())
       .order('created_at', { ascending: true });
+    const pendingBySource = (pendingAll || []).filter((r: { source_id: string | null; created_at: string }) => !isStale(r.created_at, srcNames.get(r.source_id || '')));
 
     if (pendingBySource?.length) {
       const oldestPendingBySource = new Map<string, string>(); // source_id(또는 'null') -> article created_at(최고참)
@@ -143,7 +148,8 @@ export async function POST(req: NextRequest) {
         .select(SELECT_COLS)
         .eq('user_id', ownerId)
         .eq('status', 'pending')
-        .order('created_at', { ascending: true })
+        .gte('created_at', staleCutoffIso(bestSourceKey === 'null' ? null : srcNames.get(bestSourceKey)))
+        .order('created_at', { ascending: false }) // 최신 글부터
         .limit(15);
       query = bestSourceKey === 'null' ? query.is('source_id', null) : query.eq('source_id', bestSourceKey);
       const { data: candidates } = await query;

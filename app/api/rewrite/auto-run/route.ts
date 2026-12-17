@@ -81,15 +81,20 @@ export async function POST(req: NextRequest) {
   try {
     const { createAdminClient } = await import('@/lib/supabase-server');
     const admin = createAdminClient();
-    const { count } = await admin
-      .from('bossai_rewrite_articles').select('id', { count: 'exact', head: true }).eq('status', 'ready');
-    readyBacklog = count || 0;
+    // 보관(오래된) 글은 적체로 세지 않음 — 옛 ready 1000여 편이 신선한 글 생성을 막던 문제 해결
+    const { loadSourceNames, isStale, maxCutoffIso, sourceTier } = await import('@/lib/rewrite-freshness');
+    const names = await loadSourceNames(admin, process.env.OWNER_USER_ID!);
+    const { data: readyRows } = await admin
+      .from('bossai_rewrite_articles').select('id, source_id, created_at').eq('status', 'ready').gte('created_at', maxCutoffIso());
+    // 적체는 뉴스·이슈형(핵심 포함)만 센다 — 정부자료 ready가 수익 글(뉴스·이슈형) 생성을 막지 않게
+    const freshReady = (readyRows || []).filter((r: { source_id: string | null; created_at: string }) => !isStale(r.created_at, names.get(r.source_id || '')) && sourceTier(r.source_id, names.get(r.source_id || '')) <= 1);
+    readyBacklog = freshReady.length;
     // 다른 소스(aboda 정부자료 등) ready 적체 때문에 핵심 소스(yoosol/yoonfree) 리라이트까지 멈추던 버그 방지
     const [{ count: pc }, { count: pr }] = await Promise.all([
       admin.from('bossai_rewrite_articles').select('id', { count: 'exact', head: true })
-        .eq('status', 'pending').in('source_id', [...PRIORITY_SOURCE_IDS]),
+        .eq('status', 'pending').in('source_id', [...PRIORITY_SOURCE_IDS]).gte('created_at', new Date(Date.now() - 3 * 86400000).toISOString()),
       admin.from('bossai_rewrite_articles').select('id', { count: 'exact', head: true })
-        .eq('status', 'ready').in('source_id', [...PRIORITY_SOURCE_IDS]),
+        .eq('status', 'ready').in('source_id', [...PRIORITY_SOURCE_IDS]).gte('created_at', new Date(Date.now() - 3 * 86400000).toISOString()),
     ]);
     // 우선 소스도 발행 대기 3건 이상이면 더 만들지 않음(30분에 1건 발행이라 초과분은 토큰 낭비)
     priorityPending = (pr || 0) >= 3 ? 0 : (pc || 0);
