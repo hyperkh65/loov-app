@@ -96,6 +96,16 @@ export async function POST(req: NextRequest) {
     // 신선도: 오래된 pending(뉴스형 3일/정부자료 14일 초과)은 건너뜀(삭제 안 함). 조회도 14일 안으로 좁혀 1000행 제한 때문에 최신 글이 안 보이던 문제를 막음.
     const { loadSourceNames, isStale, maxCutoffIso, staleCutoffIso } = await import('@/lib/rewrite-freshness');
     const srcNames = await loadSourceNames(supabase, ownerId);
+    // 비용 절감: 발행 대기(ready, 3일 이내)가 충분히 쌓였으면 새로 쓰지 않음(올라마 유료 크레딧 낭비 방지)
+    const { count: readyFresh } = await supabase
+      .from('bossai_rewrite_articles')
+      .select('id', { count: 'exact', head: true })
+      .eq('user_id', ownerId)
+      .eq('status', 'ready')
+      .gte('created_at', staleCutoffIso('인포데믹'));
+    if ((readyFresh || 0) >= 60) {
+      return NextResponse.json({ ok: true, message: `발행 대기 ${readyFresh}건 — 생성 보류`, processed: 0 });
+    }
     const { data: pendingAll } = await supabase
       .from('bossai_rewrite_articles')
       .select('source_id, created_at')
