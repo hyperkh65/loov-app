@@ -5,5 +5,6 @@
 export const PRIORITY_SOURCE_IDS = new Set([
   '1c036b9d-2a2b-449d-9b97-0a12c76dab6f', // one.yoosol
   '132c4df6-2a18-4693-8799-342893aa1469', // yoonfree
-  '627b59b2-01f5-4537-ab7d-4f4a2c401573', // infolife.infowid.com (2026-10-03 추가, 2days.kr)
+  '80affbc7-2915-4840-a096-ab83e13963a2', // mbcdy(유니워니) — one.yoosol 원본이 12/10 이후 멈춰서 대체 연예·이슈 소스(2026-12-18 사용자 확정)
+  // infolife.infowid.com(627b59b2…)은 2026-10-03에 우선으로 넣었으나 투데이즈 조회의 0.9%뿐이고 하루 수십 건씩 우선 슬롯을 차지해 2026-12-18에 우선에서 뺌(소스는 계속 활성)
 ]);
