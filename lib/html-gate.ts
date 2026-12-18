@@ -177,3 +177,18 @@ export function tightTitle(title: string, max = 50): string {
   if (out === head && t[max] && t[max] !== ' ') out = out.replace(/\s+\S*$/, '');
   return out.replace(/(\s+(및|그리고|또는|와|과|vs))+$/i, '').replace(/[\s,·|:–-]+$/, '').trim();
 }
+
+// 모델이 중국어·일본어를 섞어 쓰면 후처리가 한자·가나만 지우고 문장부호(、。，)는 남겨서
+// "내연남으로、。 권해효의" 같은 끊긴 문장이 된다(2026-12-19 mbcdy 글에서 확인) — 이 부호가 보이면 깨진 글로 본다.
+export const CJK_PUNCT_RE = /[、。，]/;
+
+/** 리라이트 본문 품질 검사: 문제가 있으면 사유를, 없으면 null (호출 측이 다른 모델로 다시 쓰게 함) */
+export function findRewriteProblem(html: string): string | null {
+  const text = html.replace(/<script[\s\S]*?<\/script>|<style[\s\S]*?<\/style>|<[^>]*>/g, ' ');
+  const p = text.match(CJK_PUNCT_RE);
+  if (p) return `중국어·일본어식 문장부호가 남음: ${text.slice(Math.max(0, p.index! - 15), p.index! + 10).replace(/\s+/g, ' ')}`;
+  if (/[\u3040-\u30ff\u3400-\u4dbf\u4e00-\u9fff]{2,}/.test(text)) return '본문에 한자·가나가 섞임';
+  const fw = findForeignWords(text);
+  if (fw.length) return `영어 단어가 섞임: ${fw.slice(0, 4).join(', ')}`;
+  return null;
+}

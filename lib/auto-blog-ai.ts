@@ -483,14 +483,17 @@ async function generateTextRaw(
 
 
   // ── Ollama Cloud ────────────────────────────────────────
-  const tryOllama = async (mainModel: string) => {
+  const tryOllama = async (requestedModel: string) => {
+    // 'qwen3'는 올라마에서 내려간 모델의 옛 이름표 — 한국어 실험(2026-12-19)에서 외국어 혼입 없이 가장 길고 자연스러웠던 deepseek-v4.1-flash로 대체
+    const mainModel = requestedModel === 'qwen3' ? 'deepseek-v4.1-flash' : requestedModel;
     if (ollamaKeys.length === 0) { errors.push('Ollama: API 키 미설정'); return false; }
     // 폴백 순서: 검증된 중간 크기 모델만 (전체 순회 금지 — 300s maxDuration 초과 방지)
     const OLLAMA_FALLBACKS = [
-      // Ollama Cloud 활성 모델 기준 (2026-08 / 한국어 안정성 우선)
-      'nemotron-3-super',
-      'deepseek-v4-flash', 'nemotron-3-ultra', 'gpt-oss',
-      'qwen3.5', 'gemma4', 'nemotron-3-nano',
+      // Ollama Cloud 활성 모델 기준 (2026-12-19 한국어 실험 반영: gemma4가 외국어 혼입 없이 안정적,
+      // nemotron-3-super는 전각 문장부호(、。)가 새어 나온 적이 있고 nemotron-3-ultra는 요청당 약 4배 비싸 뒤로 보냄)
+      'gemma4', 'nemotron-3-super', 'gpt-oss',
+      'deepseek-v4-flash', 'nemotron-3-ultra',
+      'qwen3.5', 'nemotron-3-nano',
       // 외국어 혼입 위험 → 후순위 (mistral은 유럽어, kimi/minimax/glm은 중국어 섞여나오는 게
       // 실사용 중 실제로 확인됨 — replaceEnglishWords/removeEuropeanWords 사전에 없는
       // 단어는 그대로 새어나감)
@@ -519,7 +522,9 @@ async function generateTextRaw(
           return true;
         };
         // 선택 모델 우선, 폴백은 OLLAMA_FALLBACKS 순서대로 available에 있는 것만 최대 4개
-        const priority = available.filter(m => m === mainModel || m.startsWith(mainModel + ':'));
+        // 정확히 같은 이름이 있으면 그것만(deepseek-v4.1-flash:1214 같은 날짜판이 먼저 잡히지 않게), 없으면 접두 일치
+        const exactMain = available.filter(m => m === mainModel);
+        const priority = exactMain.length ? exactMain : available.filter(m => m.startsWith(mainModel + ':'));
         const fallbackOrdered = OLLAMA_FALLBACKS
           .flatMap(fb => available.filter(m => (m === fb || m.startsWith(fb + ':') || m.startsWith(fb + '.')) && isFreeModel(m)))
           .filter(m => !priority.includes(m))

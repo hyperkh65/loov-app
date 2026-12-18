@@ -12,9 +12,10 @@
  */
 import { NextRequest, NextResponse } from 'next/server';
 import { createAdminClient, createClient } from '@/lib/supabase-server';
-import { generateText } from '@/lib/auto-blog-ai';
+import { generateText, getLastProvider } from '@/lib/auto-blog-ai';
+import { LOOV_REWRITE_STYLE } from '@/lib/rewrite-style';
 import { cleanWatermarks } from '@/lib/ai-watermark';
-import { sanitizeInvisible, assertPublishableHtml } from '@/lib/html-gate';
+import { sanitizeInvisible, assertPublishableHtml, findRewriteProblem } from '@/lib/html-gate';
 import { rehostImages, searchInlineImages, searchNaver, buildBlogPrompt, parseAiOutput, insertRepresentativeImageIntoContent, insertImagesIntoContent } from '@/lib/blog-content-generator';
 import { generateAndUploadThumbnail } from '@/lib/auto-blog-thumbnail';
 import { scrapeArticleFull } from '@/lib/rewrite-site-scraper';
@@ -52,11 +53,16 @@ function moneyScore(title: string): number {
   return score;
 }
 
+const REWRITE_MODEL = 'deepseek-v4.1-flash';
+const REWRITE_RETRY_MODEL = 'gemma4:31b'; // 첫 결과가 품질 검사에서 걸리면 이 모델로 한 번 더 씀
+
 export async function POST(req: NextRequest) {
   if (!await authOk(req)) return err('인증 실패', 401);
 
   const body = await req.json().catch(() => ({}));
-  const { article_id, ai_model = 'qwen3' } = body as { article_id?: string; ai_model?: string };
+  const { article_id, ai_model: reqModel } = body as { article_id?: string; ai_model?: string };
+  // 'qwen3'는 올라마에서 내려간 모델의 옛 이름표 — 한국어 실험(2026-12-19, 외국어 혼입 0·가장 길고 자연스러움·34~51초)으로 deepseek-v4.1-flash로 대체
+  const ai_model = !reqModel || reqModel === 'qwen3' ? REWRITE_MODEL : reqModel;
   const ownerId = process.env.OWNER_USER_ID!;
 
   const supabase = await createAdminClient();
@@ -191,14 +197,23 @@ export async function POST(req: NextRequest) {
     const prompt = buildBlogPrompt(article.title, news, blogs, {
       title: article.title,
       content: article.original_content,
-    });
-    const raw = await generateText(prompt, ai_model, undefined, undefined, undefined, undefined, { ollamaOnly: true });
-    const cleaned = sanitizeInvisible(cleanWatermarks(raw));
-    const { title, meta_description: meta, content: rawContent } = parseAiOutput(cleaned);
+    }) + '\n' + LOOV_REWRITE_STYLE;
 
-    if (!title || !rawContent) {
-      throw new Error('AI 출력 파싱 실패 (제목/본문 없음) — 모델 응답이 중간에 끊겼을 수 있음');
+    // 생성 → 품질 검사(중국어·일본어 문장부호, 한자·가나, 영어 단어 혼입) → 걸리면 다른 모델로 1회 재작성.
+    // 두 번 다 걸리면 발행하지 않고 실패 처리(깨진 글이 나가는 것보다 낫다).
+    const startedAt = Date.now();
+    let title = '', meta: string | null | undefined, rawContent = '', usedModel = '', lastProblem: string | null = null;
+    for (const model of [ai_model, REWRITE_RETRY_MODEL]) {
+      if (usedModel && Date.now() - startedAt > 150_000) break; // maxDuration(300초) 안에서 재시도 여유가 없으면 중단
+      const raw = await generateText(prompt, model, undefined, undefined, undefined, undefined, { ollamaOnly: true });
+      const cleaned = sanitizeInvisible(cleanWatermarks(raw));
+      const parsed = parseAiOutput(cleaned);
+      usedModel = getLastProvider() || model;
+      if (!parsed.title || !parsed.content) { lastProblem = 'AI 출력 파싱 실패 (제목/본문 없음) — 모델 응답이 중간에 끊겼을 수 있음'; continue; }
+      lastProblem = findRewriteProblem(parsed.title + ' ' + parsed.content);
+      if (!lastProblem) { title = parsed.title; meta = parsed.meta_description; rawContent = parsed.content; break; }
     }
+    if (!title || !rawContent) throw new Error(`리라이트 품질 검사 실패(${usedModel}): ${lastProblem}`);
 
     // 소스에 따라 스크랩 이미지 대신 항상 자체 썸네일을 생성 (예: 실제 사진이
     // 아니라 사이트 자체의 범용 미리보기 템플릿 배너를 대표이미지로 쓰는 소스)
@@ -260,7 +275,7 @@ export async function POST(req: NextRequest) {
         rewritten_meta: meta,
         rewritten_content: content,
         representative_image_url: representativeImageUrl,
-        ai_model,
+        ai_model: usedModel || ai_model,
         status: 'ready',
         word_count: wordCount,
         error_message: null,
