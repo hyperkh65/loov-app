@@ -3,8 +3,7 @@ import { uploadToR2 } from './r2-storage'
 
 // /api/gen-thumbnail 호출 → PNG 반환 → R2 업로드
 // size: 'blog' = 1200×628 (OGP 표준, 기본값), 'square' = 1080×1080 (인스타그램)
-// 배경 없는 민짜 그라디언트 카드는 글마다 똑같아 중복 이미지가 됨(사용자 확정 2026-10-04) —
-// 배경 후보를 순서대로 시도하고, 다 실패하면 제목 기반 AI 이미지를 배경으로 씀. 그것도 실패할 때만 민짜.
+// 배경 후보를 순서대로 시도하고, 다 실패하면 포트레이트 배경 10종 중 랜덤(gen-thumbnail이 처리).
 export async function generateAndUploadThumbnail(
   title: string,
   keyword: string,
@@ -35,12 +34,9 @@ export async function generateAndUploadThumbnail(
     out = await render(bg).catch(() => null)
     if (out?.hasBg) break
   }
-  if (!out?.hasBg) {
-    const { designImageScene, generateAiImage } = await import('./blog-content-generator')
-    const ai = await designImageScene(title).then(generateAiImage).catch(() => null)
-    const aiOut = ai ? await render(ai).catch(() => null) : null
-    out = aiOut?.hasBg ? aiOut : (out || await render())
-  }
+  // 사진 배경이 없으면(후보 전부 실패 포함) 게이트웨이가 준비된 10개 포트레이트 배경 중 랜덤으로 그려줌
+  // (2026-12-18 사용자 확정: 파란 민짜·AI 장면 대신 이 배경). 사진 후보가 아예 없을 때도 같은 경로.
+  if (!out) out = await render()
 
   // PNG(평균 약 1.1MB)는 R2 저장 용량의 주범(월 5~6GB씩 증가) → JPEG q88로 저장(약 1/4~1/6).
   // WebP는 인스타·스레드 등 SNS 업로드가 받지 못해 JPEG로 통일. 변환 실패 시 기존 PNG로 폴백.

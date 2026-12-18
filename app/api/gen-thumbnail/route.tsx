@@ -90,6 +90,28 @@ export async function GET(req: NextRequest) {
     } catch { /* 배경 이미지 검증/변환 실패 — 그라디언트 디자인으로 폴백 */ }
   }
 
+  // 사용자 지정 배경이 없으면(사진 실패 포함) 파란 민짜 대신 준비된 10개 포트레이트 배경 중 랜덤.
+  // 헤더 x-bg는 계속 "사용자 배경 사용 여부"만 뜻함(호출 쪽 로직 유지).
+  const hasUserBg = !!validBgUrl;
+  let portraitBg = '';
+  if (!hasUserBg) {
+    try {
+      const n = String(1 + Math.floor(Math.random() * 10)).padStart(2, '0');
+      const raw = readFileSync(join(process.cwd(), 'public', 'thumbnail-bg', `bg${n}.webp`));
+      if (isBlog) {
+        const b = await sharp(raw).resize(W, H, { fit: 'cover', position: 'center' }).jpeg({ quality: 88 }).toBuffer();
+        portraitBg = `data:image/jpeg;base64,${b.toString('base64')}`;
+      } else {
+        // 정사각: 1200×675 원본을 아래쪽에 두고 위쪽은 원본 위 가장자리 색으로 채워 글자 자리를 만든다
+        const img = await sharp(raw).resize(W, 675).jpeg({ quality: 88 }).toBuffer();
+        const top = await sharp(raw).extract({ left: 0, top: 0, width: 1200, height: 8 }).resize(1, 1).raw().toBuffer();
+        const base = await sharp({ create: { width: W, height: H, channels: 3, background: { r: top[0], g: top[1], b: top[2] } } })
+          .composite([{ input: img, top: H - 675, left: 0 }]).jpeg({ quality: 88 }).toBuffer();
+        portraitBg = `data:image/jpeg;base64,${base.toString('base64')}`;
+      }
+    } catch { /* 배경 파일 문제 → 기존 그라디언트 디자인으로 폴백 */ }
+  }
+
   let fontData: ArrayBuffer | undefined;
   try {
     const fontPath = join(process.cwd(), 'public', 'fonts', 'NotoSansKR-Bold.otf');
@@ -108,9 +130,68 @@ export async function GET(req: NextRequest) {
 
   const fontOpts = {
     width: W, height: H,
-    headers: { 'x-bg': validBgUrl ? '1' : '0' },
+    headers: { 'x-bg': hasUserBg ? '1' : '0' },
     fonts: fontData ? [{ name: 'NotoSansKR', data: fontData, weight: 700 as const, style: 'normal' as const }] : [],
   };
+
+  // ── 포트레이트 배경 디자인 (사용자 배경이 없을 때) — 굵은 고딕, 흰색+노란색 두 줄 ─────
+  if (portraitBg) {
+    let heavy: ArrayBuffer | undefined, bold: ArrayBuffer | undefined;
+    try { heavy = readFileSync(join(process.cwd(), 'public', 'fonts', 'Pretendard-Black.otf')).buffer as ArrayBuffer; } catch { /* 아래 폴백 */ }
+    try { bold = readFileSync(join(process.cwd(), 'public', 'fonts', 'Pretendard-Bold.otf')).buffer as ArrayBuffer; } catch { /* 아래 폴백 */ }
+    const fonts = [
+      ...(heavy ? [{ name: 'PretendardX', data: heavy, weight: 900 as const, style: 'normal' as const }] : []),
+      ...(bold ? [{ name: 'PretendardX', data: bold, weight: 700 as const, style: 'normal' as const }] : []),
+      ...(!heavy && !bold && fontData ? [{ name: 'PretendardX', data: fontData, weight: 700 as const, style: 'normal' as const }] : []),
+    ];
+    const textW = isBlog ? 700 : 1000;          // 사람은 오른쪽에 있으니 글자는 왼쪽 영역에만
+    const maxLines = isBlog ? 4 : 5;
+    const clean = (x: string) => x.replace(/\s+/g, ' ').trim();
+    const wrap = (text: string, fs: number): string[] => {
+      const out: string[] = []; let cur = '';
+      for (const w of clean(text).split(' ')) {
+        const next = cur ? cur + ' ' + w : w;
+        if (cur && next.length * fs * 0.97 > textW) { out.push(cur); cur = w; } else cur = next;
+      }
+      if (cur) out.push(cur);
+      return out;
+    };
+    const head = clean(title);
+    let fs = isBlog ? 74 : 96, lines: string[] = [];
+    for (; fs >= 40; fs -= 4) {
+      lines = sub ? [...wrap(head, fs), ...wrap(sub, fs)] : wrap(head, fs);
+      if (lines.length <= maxLines) break;
+    }
+    lines = lines.slice(0, maxLines);
+    // 앞쪽은 흰색, 뒤쪽 절반은 노란색 (한 줄이면 흰색)
+    const split = sub ? wrap(head, fs).length : Math.ceil(lines.length / 2);
+    const yellow = lines.length > 1 ? lines.slice(split) : [];
+    const white = lines.length > 1 ? lines.slice(0, split) : lines;
+    const label = site || '';
+    return new ImageResponse(
+      (
+        <div style={{ width: W, height: H, display: 'flex', position: 'relative', overflow: 'hidden', fontFamily: fonts.length ? 'PretendardX' : 'sans-serif' }}>
+          {/* eslint-disable-next-line @next/next/no-img-element */}
+          <img src={portraitBg} alt="" style={{ position: 'absolute', left: 0, top: 0, width: W, height: H }} />
+          <div style={{ position: 'absolute', left: 0, top: 0, width: W, height: H, display: 'flex', background: 'linear-gradient(to right, rgba(0,0,0,0.62) 0%, rgba(0,0,0,0.38) 45%, rgba(0,0,0,0) 72%)' }} />
+          <div style={{ position: 'absolute', left: 56, top: 0, bottom: 0, width: textW, display: 'flex', flexDirection: 'column', justifyContent: isBlog ? 'center' : 'flex-start', paddingTop: isBlog ? 0 : 90 }}>
+            {label ? (
+              <div style={{ display: 'flex', marginBottom: 22 }}>
+                <div style={{ display: 'flex', fontSize: isBlog ? 26 : 34, fontWeight: 700, color: '#ffffff', background: 'rgba(255,255,255,0.18)', border: '1.5px solid rgba(255,255,255,0.45)', borderRadius: 30, padding: '6px 22px' }}>{label}</div>
+              </div>
+            ) : null}
+            {white.map((l, i) => (
+              <div key={'w' + i} style={{ display: 'flex', fontSize: fs, fontWeight: 900, color: '#ffffff', lineHeight: 1.18, letterSpacing: -1.5, textShadow: '0 3px 14px rgba(0,0,0,0.55)' }}>{l}</div>
+            ))}
+            {yellow.map((l, i) => (
+              <div key={'y' + i} style={{ display: 'flex', fontSize: fs, fontWeight: 900, color: '#FFD84D', lineHeight: 1.18, letterSpacing: -1.5, textShadow: '0 3px 14px rgba(0,0,0,0.55)' }}>{l}</div>
+            ))}
+          </div>
+        </div>
+      ),
+      { width: W, height: H, headers: { 'x-bg': '0', 'x-portrait': '1' }, fonts },
+    );
+  }
 
   // ── 풀블리드 매거진 디자인 (배경 이미지 있을 때) ────────────────────────
   if (validBgUrl) {
