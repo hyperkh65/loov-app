@@ -23,12 +23,13 @@ import { SLOT_WAIT_ERROR } from '@/lib/scheduler/blog-runner';
 
 export const maxDuration = 200; // self-hosted라 실제 강제는 안 되지만 auto-run의 fetch 타임아웃과 맞춤
 
-// 2026-10-04 사용자 확정: 그룹별 발행 간격 2~3시간 랜덤(메타 스팸 판정 회피). 마지막 발행 시각으로 간격을 정해 무상태로 랜덤화.
+// 2026-10-04 사용자 확정: 그룹별 발행 간격 2~3시간 랜덤(메타 스팸 판정 회피) → 2026-12-18에 약 1시간으로 변경. 마지막 발행 시각으로 간격을 정해 무상태로 랜덤화.
 // 크론이 30분 단위로 돌아 실제 간격은 30분 단위로 올림됨.
 function publishIntervalMs(lastAt: string | undefined): number {
   if (!lastAt) return 0;
   const h = [...lastAt].reduce((n, c) => (n * 31 + c.charCodeAt(0)) >>> 0, 7);
-  return (120 + (h % 61) - 10) * 60 * 1000; // 110~170분 + 크론/처리 지연 보정 → 실제 2~3시간
+  // 2026-12-18 사용자 요청: 발행 간격을 1시간으로 좁힘(이전 110~170분). 45~60분 + 크론이 30분 단위라 실제로는 약 1시간.
+  return (45 + (h % 16)) * 60 * 1000;
 }
 const MAX_PUBLISHES_PER_CALL = 8;
 // 기사 1건 발행(워드프레스+SNS 여러 개+네이버카페+텀블러 등 순차 호출)이 실측
