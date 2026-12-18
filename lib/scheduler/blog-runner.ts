@@ -6,7 +6,7 @@ import { getLastProvider } from '@/lib/auto-blog-ai';
 import { notifyPublished } from '@/lib/owner-alert';
 import { withUtm } from '@/lib/utm';
 import { refreshBloggerToken } from '@/lib/blogger-token';
-import { pickKeywordForUser, pickFromKeywordList, pickDynamicKeywordByCategory, pickSeedByCategory } from './keyword-picker';
+import { pickKeywordForUser, pickFromKeywordList, pickDynamicKeywordByCategory, pickSeedByCategory, getLastKeywordSource } from './keyword-picker';
 import { generateBlogContent } from '@/lib/blog-content-generator';
 import { submitToIndexNow } from '@/lib/indexnow';
 import { findCrossSiteLink, appendCrossLink } from '@/lib/internal-crosslink';
@@ -326,7 +326,7 @@ export async function getWpCredentials(siteId: string): Promise<{ url: string; u
   return { url: data.site_url, username: data.wp_username, appPassword: data.app_password };
 }
 
-export async function runBlogAuto(schedule: Schedule, manual?: { keyword: string; rawOutput: string }): Promise<{ keyword: string; url: string; title: string }> {
+export async function runBlogAuto(schedule: Schedule, manual?: { keyword: string; rawOutput: string }): Promise<{ keyword: string; url: string; title: string; keyword_source?: string }> {
   const config = schedule.config as BlogAutoConfig;
 
   // 키워드 자동 발굴 — config.keywords가 있으면(고CPC 카테고리 시범 등 특정
@@ -354,6 +354,7 @@ export async function runBlogAuto(schedule: Schedule, manual?: { keyword: string
   } catch (e) {
     throw new Error(`[키워드 발굴 실패] ${(e as Error).message}`);
   }
+  const keyword_source = manual ? 'manual' : getLastKeywordSource();
 
   // 콘텐츠 생성
   let title: string, content: string, keywords: string[], imageUrl: string | null;
@@ -411,7 +412,7 @@ export async function runBlogAuto(schedule: Schedule, manual?: { keyword: string
     crossPostBlogToSns(schedule.user_id, publishedSiteUrl, title, publishedUrl, imageUrl, content, { accountIds: config.sns_account_ids, cafe: config.naver_cafe, cafeTarget: config.naver_cafe_target, cards: !manual }).catch(() => {});
   }
 
-  return { keyword, url: publishedUrl, title };
+  return { keyword, url: publishedUrl, title, keyword_source };
 }
 
 // 상품·호텔처럼 SNS는 자주, 블로그 글은 드물게 내는 러너용(사용자 확정 2026-10-03: blog.2days.kr 6시간마다)

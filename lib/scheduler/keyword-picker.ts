@@ -10,6 +10,28 @@ import { createAdminClient } from '@/lib/supabase-server';
 import { getSetting } from '@/lib/get-setting';
 import { KEYWORD_SEED_BANK } from '@/lib/keyword-seed-bank';
 
+// 마지막으로 뽑은 키워드의 출처(로그용). ponytail: 모듈 변수라 동시 실행 시 섞일 수 있음, 단일 서버 전제.
+let lastSource = '';
+export const getLastKeywordSource = () => lastSource;
+const src = (name: string, kw: string): string => { lastSource = name; return kw; };
+
+// 계절 안 맞는 키워드 제외 — 12월에 "여름 체험학습/벚꽃 피는 시기/할로윈 파티룸"이 뽑히던 문제.
+// 각 항목은 해당 단어가 의미 있는 달(1~12). 지금 달이 목록에 없으면 제외.
+const SEASONAL: Array<[RegExp, number[]]> = [
+  [/여름|물놀이|워터파크|해수욕장|장마|제습|모기|에어컨|선풍기|냉면|빙수|수박|휴가철|바캉스/, [5, 6, 7, 8, 9]],
+  [/벚꽃|꽃구경|봄나들이|새학기|입학/, [2, 3, 4]],
+  [/할로윈|핼러윈/, [9, 10]],
+  [/단풍|추석|한가위/, [8, 9, 10, 11]],
+  [/크리스마스|성탄|연말모임|송년/, [11, 12]],
+  [/김장|김치담그|난방비|패딩|히터|핫팩|전기장판/, [10, 11, 12, 1, 2]],
+  [/설날|세배|새해|신년/, [12, 1, 2]],
+  [/수능|입시|대학합격/, [9, 10, 11, 12]],
+];
+const inSeason = (kw: string, month = new Date().getMonth() + 1): boolean =>
+  SEASONAL.every(([re, months]) => !re.test(kw) || months.includes(month));
+// 시드뱅크 폴백은 지금 달 ±1 만 (달 구분 없이 전체 무작위로 뽑던 것을 제한)
+const nearMonths = (m = new Date().getMonth() + 1) => [((m + 10) % 12) + 1, m, (m % 12) + 1];
+
 // 키워드 중복 절대 금지 — 전 스케줄/전 사이트 공용, 공백 제거·소문자 기준, 180일.
 const norm = (k: string) => k.replace(/\s+/g, '').toLowerCase();
 // ponytail: 동시 실행 경합은 프로세스 내 Set으로만 막음(단일 서버). 다중 인스턴스면 DB claim 테이블 필요.
@@ -53,6 +75,7 @@ function isUsable(kw: string): boolean {
     kw.length <= 15 &&
     !NEWS_BLOCK.test(kw) &&
     !COMMERCIAL_BLOCK.test(kw) &&
+    inSeason(kw) &&
     /[가-힣]/.test(kw) // 한글 포함 필수
   );
 }
@@ -211,11 +234,12 @@ async function findBestTrendingKeyword(used: Set<string>): Promise<string> {
 
   if (allTrending.length === 0) {
     // 트렌딩이 비었거나 전부 사용됨 → 시드뱅크에서 안 쓴 것만 무작위 (중복 절대 금지)
+    const months = nearMonths();
     const seeds = Object.values(KEYWORD_SEED_BANK)
-      .flatMap(byMonth => Object.values(byMonth).flat())
+      .flatMap(byMonth => months.flatMap(m => byMonth[m] || []))
       .filter(k => isUsable(k) && !used.has(norm(k)));
     if (!seeds.length) throw new Error('사용 가능한 미사용 키워드가 없음');
-    return seeds[Math.floor(Math.random() * seeds.length)];
+    return src('seed-fallback', seeds[Math.floor(Math.random() * seeds.length)]);
   }
 
   // 2. 상위 10개 Naver Ad API로 검색량 + 경쟁도 분석
@@ -223,7 +247,7 @@ async function findBestTrendingKeyword(used: Set<string>): Promise<string> {
   const adData = await fetchNaverAdData(topCandidates);
 
   // Ad API 데이터가 없으면 트렌딩 첫 번째 반환
-  if (adData.length === 0) return allTrending[0];
+  if (adData.length === 0) return src('trend', allTrending[0]);
 
   // 3. Money Score 계산 후 최고 점수 선택
   const scored = adData
@@ -235,10 +259,10 @@ async function findBestTrendingKeyword(used: Set<string>): Promise<string> {
     }))
     .sort((a, b) => b.score - a.score);
 
-  if (scored.length > 0) return scored[0].keyword;
+  if (scored.length > 0) return src('trend-scored', scored[0].keyword);
 
   // 검색량 기준 미달이면 트렌딩 첫 번째
-  return allTrending[0];
+  return src('trend', allTrending[0]);
 }
 
 // 고정 키워드 목록에서 선택 — 특정 카테고리(고CPC 등)를 노리는 스케줄용.
@@ -263,12 +287,14 @@ export async function pickFromKeywordList(
       const idx = (start + i) % keywords.length;
       if (used.has(norm(keywords[idx])) || similar(keywords[idx])) continue;
       await supabase.from('bossai_schedules').update({ keyword_index: (idx + 1) % keywords.length }).eq('id', schedule.id);
+      lastSource = 'list';
       return claim(keywords[idx]);
     }
     return null; // 목록 소진 → 호출 쪽이 동적/트렌딩 발굴로 넘어감
   }
 
   const fresh = keywords.filter(k => !used.has(norm(k)) && !similar(k));
+  if (fresh.length) lastSource = 'list';
   return fresh.length ? claim(fresh[Math.floor(Math.random() * fresh.length)]) : null;
 }
 
@@ -309,6 +335,7 @@ export async function pickDynamicKeywordByCategory(
 
   const recent = (recentLogs || []).map(l => (l.result as { keyword?: string })?.keyword).filter(Boolean) as string[];
   const pick = unused.find(c => !recent.some(u => sharesTopicRoot(u, c.keyword))) || unused[0];
+  lastSource = 'dynamic-cache';
   return claim(pick.keyword);
 }
 
@@ -319,10 +346,12 @@ export async function pickSeedByCategory(category: string): Promise<string | nul
   if (!bank) return null;
   const used = await loadUsed();
   const month = new Date().getMonth() + 1;
-  const ordered = [...(bank[month] || []), ...Object.entries(bank).filter(([m]) => Number(m) !== month).flatMap(([, v]) => v)];
+  const months = nearMonths(month);
+  const ordered = [...(bank[month] || []), ...months.filter(m => m !== month).flatMap(m => bank[m] || [])];
   const fresh = ordered.filter(k => isUsable(k) && !used.has(norm(k)));
   if (!fresh.length) return null;
   const top = fresh.slice(0, Math.max(1, Math.min(fresh.length, bank[month]?.filter(k => !used.has(norm(k))).length || fresh.length)));
+  lastSource = 'seed-category';
   return claim(top[Math.floor(Math.random() * top.length)]);
 }
 
@@ -364,7 +393,7 @@ export async function pickKeywordForUser(userId: string): Promise<string> {
       .filter(Boolean) as string[];
     const unused = cached.filter(c => !used.has(norm(c.keyword)));
     const fresh = unused.find(c => !recent.some(u => sharesTopicRoot(u, c.keyword))) || unused[0];
-    if (fresh) return claim(fresh.keyword);
+    if (fresh) { lastSource = 'dynamic-cache'; return claim(fresh.keyword); }
   }
 
   // 2. 캐시 없음/전부 소진 → 실시간 트렌딩 + 수익 분석
