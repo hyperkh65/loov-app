@@ -96,7 +96,7 @@ export async function GET(req: NextRequest) {
   let portraitBg = '';
   if (!hasUserBg) {
     try {
-      const n = String(1 + Math.floor(Math.random() * 10)).padStart(2, '0');
+      const n = String(1 + Math.floor(Math.random() * 30)).padStart(2, '0');
       const raw = readFileSync(join(process.cwd(), 'public', 'thumbnail-bg', `bg${n}.webp`));
       if (isBlog) {
         const b = await sharp(raw).resize(W, H, { fit: 'cover', position: 'center' }).jpeg({ quality: 88 }).toBuffer();

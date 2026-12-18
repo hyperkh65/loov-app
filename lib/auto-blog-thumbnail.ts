@@ -1,5 +1,6 @@
 import sharp from 'sharp'
 import { uploadToR2 } from './r2-storage'
+import { injectAiXmp } from './xmp-ai'
 
 // /api/gen-thumbnail 호출 → PNG 반환 → R2 업로드
 // size: 'blog' = 1200×628 (OGP 표준, 기본값), 'square' = 1080×1080 (인스타그램)
@@ -25,11 +26,11 @@ export async function generateAndUploadThumbnail(
     if (sub) params.set('sub', sub)
     const res = await fetch(`${appUrl}/api/gen-thumbnail?${params.toString()}`, { signal: AbortSignal.timeout(25_000) })
     if (!res.ok) throw new Error(`썸네일 생성 실패: HTTP ${res.status}`)
-    return { buffer: Buffer.from(await res.arrayBuffer()), hasBg: res.headers.get('x-bg') === '1' }
+    return { buffer: Buffer.from(await res.arrayBuffer()), hasBg: res.headers.get('x-bg') === '1', portrait: res.headers.get('x-portrait') === '1' }
   }
 
   const candidates = (Array.isArray(bgImageUrl) ? bgImageUrl : [bgImageUrl]).filter((u): u is string => !!u).slice(0, 4)
-  let out: { buffer: Buffer; hasBg: boolean } | null = null
+  let out: { buffer: Buffer; hasBg: boolean; portrait: boolean } | null = null
   for (const bg of candidates) {
     out = await render(bg).catch(() => null)
     if (out?.hasBg) break
@@ -42,7 +43,9 @@ export async function generateAndUploadThumbnail(
   // WebP는 인스타·스레드 등 SNS 업로드가 받지 못해 JPEG로 통일. 변환 실패 시 기존 PNG로 폴백.
   const id = `${Date.now()}_${Math.random().toString(36).slice(2, 8)}`
   try {
-    const jpg = await sharp(out.buffer).flatten({ background: '#ffffff' }).jpeg({ quality: 88, mozjpeg: true }).toBuffer()
+    let jpg = await sharp(out.buffer).flatten({ background: '#ffffff' }).jpeg({ quality: 88, mozjpeg: true }).toBuffer()
+    // AI로 만든 포트레이트 배경이 들어간 썸네일에는 IPTC AI 생성 메타데이터를 넣는다(구글 표시 표준)
+    if (out.portrait) jpg = injectAiXmp(jpg)
     return await uploadToR2(`thumbnails/${id}.jpg`, jpg, 'image/jpeg')
   } catch (e) {
     console.error('[thumbnail] JPEG 변환 실패→PNG 저장:', (e as Error).message)
