@@ -192,3 +192,24 @@ export function findRewriteProblem(html: string): string | null {
   if (fw.length) return `영어 단어가 섞임: ${fw.slice(0, 4).join(', ')}`;
   return null;
 }
+
+/** 품질 검사에 걸린 리라이트 글을 "버리지 않고" 고친다: 전각부호·외국어 단어가 든 문장만 지우고 나머지는 그대로 둔다(발행률 유지용) */
+export function repairRewriteHtml(html: string): { html: string; removed: number } {
+  let removed = 0;
+  const bad = (t: string) => CJK_PUNCT_RE.test(t) || /[\u3040-\u30ff\u3400-\u4dbf\u4e00-\u9fff]{2,}/.test(t) || findForeignWords(t).length > 0 || FOREIGN_SCRIPT_RE.test(t);
+  const out = html.replace(/(<(p|li)\b[^>]*>)([\s\S]*?)(<\/\2>)/g, (m, open, _t, inner, close) => {
+    if (!bad(inner)) return m;
+    const kept = inner.split(/(?<=[.!?。])\s+/).filter((sentence: string) => {
+      const b = bad(sentence);
+      if (b) removed++;
+      return !b;
+    });
+    return kept.length ? `${open}${kept.join(' ')}${close}` : '';
+  });
+  return { html: out, removed };
+}
+
+/** 제목에 섞인 전각부호·외국어 단어를 지운다 */
+export function repairRewriteTitle(title: string): string {
+  return title.replace(/[、。，]/g, ' ').split(/\s+/).filter(w => !(/^[a-z]{4,}$/.test(w) && !FOREIGN_ALLOW.has(w))).join(' ').trim();
+}

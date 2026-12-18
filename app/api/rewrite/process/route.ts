@@ -15,7 +15,7 @@ import { createAdminClient, createClient } from '@/lib/supabase-server';
 import { generateText, getLastProvider } from '@/lib/auto-blog-ai';
 import { LOOV_REWRITE_STYLE } from '@/lib/rewrite-style';
 import { cleanWatermarks } from '@/lib/ai-watermark';
-import { sanitizeInvisible, assertPublishableHtml, findRewriteProblem } from '@/lib/html-gate';
+import { sanitizeInvisible, assertPublishableHtml, findRewriteProblem, repairRewriteHtml, repairRewriteTitle } from '@/lib/html-gate';
 import { rehostImages, searchInlineImages, searchNaver, buildBlogPrompt, parseAiOutput, insertRepresentativeImageIntoContent, insertImagesIntoContent } from '@/lib/blog-content-generator';
 import { generateAndUploadThumbnail } from '@/lib/auto-blog-thumbnail';
 import { scrapeArticleFull } from '@/lib/rewrite-site-scraper';
@@ -200,9 +200,12 @@ export async function POST(req: NextRequest) {
     }) + '\n' + LOOV_REWRITE_STYLE;
 
     // 생성 → 품질 검사(중국어·일본어 문장부호, 한자·가나, 영어 단어 혼입) → 걸리면 다른 모델로 1회 재작성.
-    // 두 번 다 걸리면 발행하지 않고 실패 처리(깨진 글이 나가는 것보다 낫다).
+    // 두 번째도 걸리면 글을 버리지 않는다(발행률 유지, 사용자 요청 2026-12-19): 두 결과 중 문제가 적은 쪽을 골라
+    // 문제가 든 문장만 지우고 그대로 발행한다. 파싱 실패·본문이 너무 짧아진 경우에만 실패 처리.
     const startedAt = Date.now();
-    let title = '', meta: string | null | undefined, rawContent = '', usedModel = '', lastProblem: string | null = null;
+    type Cand = { title: string; meta: string | null | undefined; content: string; problem: string | null; score: number; model: string };
+    const cands: Cand[] = [];
+    let usedModel = '', lastProblem: string | null = null, clean: Cand | null = null;
     for (const model of [ai_model, REWRITE_RETRY_MODEL]) {
       if (usedModel && Date.now() - startedAt > 150_000) break; // maxDuration(300초) 안에서 재시도 여유가 없으면 중단
       const raw = await generateText(prompt, model, undefined, undefined, undefined, undefined, { ollamaOnly: true });
@@ -210,8 +213,24 @@ export async function POST(req: NextRequest) {
       const parsed = parseAiOutput(cleaned);
       usedModel = getLastProvider() || model;
       if (!parsed.title || !parsed.content) { lastProblem = 'AI 출력 파싱 실패 (제목/본문 없음) — 모델 응답이 중간에 끊겼을 수 있음'; continue; }
-      lastProblem = findRewriteProblem(parsed.title + ' ' + parsed.content);
-      if (!lastProblem) { title = parsed.title; meta = parsed.meta_description; rawContent = parsed.content; break; }
+      const problem = findRewriteProblem(parsed.title + ' ' + parsed.content);
+      const c: Cand = { title: parsed.title, meta: parsed.meta_description, content: parsed.content, problem, model: usedModel,
+        score: problem ? repairRewriteHtml(parsed.content).removed + 1 : 0 };
+      lastProblem = problem;
+      if (!problem) { clean = c; break; }
+      cands.push(c);
+    }
+    let title = '', meta: string | null | undefined, rawContent = '';
+    if (clean) { title = clean.title; meta = clean.meta; rawContent = clean.content; usedModel = clean.model; }
+    else if (cands.length) {
+      const best = cands.sort((a, b) => a.score - b.score)[0];
+      const fixed = repairRewriteHtml(best.content);
+      const fixedTitle = repairRewriteTitle(best.title);
+      if (fixed.html.replace(/<[^>]*>/g, '').length >= 1500 && fixedTitle.length >= 8) {
+        title = fixedTitle; meta = best.meta ? repairRewriteTitle(best.meta) : best.meta; rawContent = fixed.html; usedModel = best.model + ` (문장 ${fixed.removed}개 정리)`;
+      } else {
+        lastProblem = `${best.problem} — 정리 후 본문이 너무 짧음`;
+      }
     }
     if (!title || !rawContent) throw new Error(`리라이트 품질 검사 실패(${usedModel}): ${lastProblem}`);
 
