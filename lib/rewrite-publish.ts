@@ -100,13 +100,15 @@ export async function toInstagramSafeImage(url: string, wpCreds?: WpCreds | null
 // 2days.kr 외 사이트도 이 리라이트 발행만 따로 3건으로 캡 걸어서(미라쿨은
 // infodemic_auto와 별개 예산, 아보다는 트렌드글과 별개 예산) 받는 양이
 // 과거처럼 과다해지지 않게 함.
-const SITE_DAILY_CAP = 3;
+const SITE_DAILY_CAP = 5; // 2026-12-18 사용자 요청: 아보다·투데이즈 동일 발행량(각 5건), 미라쿨은 순환에서 제외
 // 2026-12-05 사용자 요청: 한도를 원래대로 되돌림 — 투데이즈 하루 3건 → 넘치면 미라쿨 → 아보다. 셋 다 차면 한도와 상관없이 투데이즈로 순환(SNS만 나가고 사이트엔 안 올라가는 일 방지).
 // 사이트별로 달리 하고 싶으면 여기에 { '2days.kr': 20 } 처럼 적는다(비면 모두 SITE_DAILY_CAP).
 const SITE_DAILY_CAP_BY_HOST: Record<string, number> = {};
 const capFor = (siteUrl: string) => SITE_DAILY_CAP_BY_HOST[siteUrl.replace(/^https?:\/\//, '').replace(/\/.*$/, '')] ?? SITE_DAILY_CAP;
 // 티스토리도 막혔을 때 순서대로 시도할 사이트(각자 이 리라이트 발행 몫만 3건 캡)
-const OVERFLOW_CHAIN = ['https://miracool.co.kr', 'https://aboda.kr', 'https://2days.kr'];
+const OVERFLOW_CHAIN = ['https://aboda.kr', 'https://2days.kr'];
+// 하루 한도를 적용하는 사이트(둘이 같은 한도, 한쪽이 차면 다른 쪽으로, 둘 다 차면 원래 사이트)
+const CAPPED_SITES = ['https://aboda.kr', 'https://2days.kr'];
 
 async function siteDailyCapReached(admin: ReturnType<typeof createAdminClient>, siteUrl: string): Promise<boolean> {
   const kstMidnightUtc = new Date(new Date(Date.now() + 9 * 3600_000).toISOString().slice(0, 10) + 'T00:00:00+09:00').toISOString();
@@ -120,8 +122,10 @@ async function siteDailyCapReached(admin: ReturnType<typeof createAdminClient>, 
 // 전부 캡에 걸렸으면 null(호출 측이 투데이즈로 되돌려 올린다).
 async function findOverflowSite(
   admin: ReturnType<typeof createAdminClient>,
+  exclude?: string,
 ): Promise<{ site_url: string; wp_username: string; app_password: string } | null> {
   for (const siteUrl of OVERFLOW_CHAIN) {
+    if (exclude && siteUrl === exclude) continue;
     if (await siteDailyCapReached(admin, siteUrl)) continue;
     const { data: site } = await admin.from('wordpress_sites')
       .select('site_url, wp_username, app_password').eq('site_url', siteUrl).single();
@@ -189,9 +193,10 @@ export async function publishRewrittenArticle(
       .single();
     if (site) {
       // 2days.kr은 하루 20건 캡 — 꽉 차면 미라쿨→아보다 순으로 빈 자리를 찾는다(티스토리는 2026-12-02 사용자 요청으로 제외).
-      const needsOverflow = /^https:\/\/2days\.kr\/?$/.test(site.site_url) && await siteDailyCapReached(admin, site.site_url);
-      // 투데이즈가 차면 미라쿨→아보다, 그것도 다 차면 다시 투데이즈(한도 초과 허용)로 순환
-      const target: { site_url: string; wp_username: string; app_password: string } | null = needsOverflow ? (await findOverflowSite(admin)) ?? site : site;
+      const siteBase = site.site_url.replace(/\/+$/, '');
+      const needsOverflow = CAPPED_SITES.includes(siteBase) && await siteDailyCapReached(admin, siteBase);
+      // 아보다·투데이즈 중 한쪽이 차면 다른 쪽으로, 둘 다 차면 원래 사이트(한도 초과 허용)
+      const target: { site_url: string; wp_username: string; app_password: string } | null = needsOverflow ? (await findOverflowSite(admin, siteBase)) ?? site : site;
       if (target) {
         wpCreds = { url: target.site_url, username: target.wp_username, appPassword: target.app_password };
         // 외부 백링크(핀터레스트/미디엄)가 정책상 막혀서, LOOV 소유 사이트끼리라도
