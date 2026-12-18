@@ -169,7 +169,7 @@ ${hotelList}
 - 체크인: ${checkIn}, 체크아웃: ${checkOut} 날짜 기준 가격${outputRule}`;
 
   try {
-    const text = await generateText(prompt, 'qwen3');
+    const text = await generateText(prompt, 'groq'); // 2026-12-19 사용자 요청: 아고다는 Groq부터
     const getSection = (tag: string) => {
       const marker = `[[[${tag}]]]`;
       const ALL = ['TITLE', 'META', 'LABELS', 'CONTENT'];

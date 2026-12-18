@@ -246,6 +246,22 @@ export async function publishSlotFree(wpUrl: string): Promise<boolean> {
   return now - last >= SITE_GAP_MS;
 }
 
+/** 생성 전에 슬롯을 확인한 직후 "예약"한다 — 글을 쓰는 1~3분 사이 다른 실행이 슬롯을 가져가 발행이 막히고
+ *  이미 쓴 글(올라마 비용)이 버려지던 문제를 막는다(2026-12-19: 최근 27시간 슬롯 대기 발행 실패 81건). 실패하면 release()로 되돌린다. */
+export function reservePublishSlot(wpUrl: string): () => void {
+  const host = new URL(wpUrl.replace(/\/$/, '')).host;
+  if (!STAGGER_HOSTS.has(host)) return () => {};
+  const prevGlobal = lastGlobalAt;
+  const prevSite = lastSiteAt.get(host) || 0;
+  const now = Date.now();
+  lastGlobalAt = now;
+  lastSiteAt.set(host, now);
+  return () => {
+    if (lastGlobalAt === now) lastGlobalAt = prevGlobal;
+    if (lastSiteAt.get(host) === now) lastSiteAt.set(host, prevSite);
+  };
+}
+
 export async function publishToWordPress(wpUrl: string, username: string, appPassword: string, title: string, content: string, featuredImageUrl: string | null, status: 'publish' | 'draft' = 'publish', opts: { bypassSlot?: boolean; categories?: number[]; excerpt?: string } = {}): Promise<WordPressPublishResult> {
   if (status === 'publish' && !opts.bypassSlot) {
     if (!await publishSlotFree(wpUrl)) throw new Error(`${SLOT_WAIT_ERROR}(${wpUrl})`);
@@ -334,9 +350,13 @@ export async function runBlogAuto(schedule: Schedule, manual?: { keyword: string
   // 같이 설정돼 있으면 그 카테고리의 실시간 발굴 후보를 먼저 시도하고 없을 때만
   // 정적 목록으로 폴백 — 정적 목록만 쓸 때보다 소재가 더 다양해짐.
   // config.keywords가 아예 없으면 기존대로 범용 캐시/트렌드 기반 자동 발굴.
-  if (!manual && config.blog_platform === 'wordpress' && config.wp_site_id
-    && !await publishSlotFree((await getWpCredentials(config.wp_site_id)).url)) {
-    throw new Error(`[스킵] ${SLOT_WAIT_ERROR}`);
+  let releaseSlot: () => void = () => {};
+  let slotReserved = false;
+  if (!manual && config.blog_platform === 'wordpress' && config.wp_site_id) {
+    const preUrl = (await getWpCredentials(config.wp_site_id)).url;
+    if (!await publishSlotFree(preUrl)) throw new Error(`[스킵] ${SLOT_WAIT_ERROR}`);
+    releaseSlot = reservePublishSlot(preUrl); // 통과했으면 바로 예약 → 글을 쓰는 동안 다른 실행이 슬롯을 가져가지 못함
+    slotReserved = true;
   }
 
   let keyword: string;
@@ -352,6 +372,7 @@ export async function runBlogAuto(schedule: Schedule, manual?: { keyword: string
       keyword = await pickKeywordForUser(schedule.user_id);
     }
   } catch (e) {
+    releaseSlot();
     throw new Error(`[키워드 발굴 실패] ${(e as Error).message}`);
   }
   const keyword_source = manual ? 'manual' : getLastKeywordSource();
@@ -364,6 +385,7 @@ export async function runBlogAuto(schedule: Schedule, manual?: { keyword: string
     title = result.title; content = result.content; keywords = result.keywords; imageUrl = result.imageUrl;
     if (!title || !content) throw new Error('AI 출력 파싱 오류 (title/content 없음)');
   } catch (e) {
+    releaseSlot();
     const msg = (e as Error).message;
     if (msg.startsWith('[키워드')) throw e;
     throw new Error(`[AI 생성 실패] ${msg}`);
@@ -393,9 +415,10 @@ export async function runBlogAuto(schedule: Schedule, manual?: { keyword: string
       // 상호링크를 걸어 체류시간/내부 SEO 신호를 확보 — 실패해도 발행은 진행
       const crossLink = await findCrossSiteLink(wpUrl, keyword).catch(() => null);
       const contentWithLink = appendCrossLink(content, crossLink);
-      publishedUrl = (await publishToWordPress(wpUrl, wpUser, wpPass, title, contentWithLink, imageUrl)).link;
+      publishedUrl = (await publishToWordPress(wpUrl, wpUser, wpPass, title, contentWithLink, imageUrl, 'publish', { bypassSlot: slotReserved })).link;
     }
   } catch (e) {
+    releaseSlot(); // 발행이 실제로 안 됐으면 예약한 슬롯을 돌려준다
     const msg = (e as Error).message;
     if (msg.startsWith('[')) throw e;
     throw new Error(`[발행 실패] ${msg}`);

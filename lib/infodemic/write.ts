@@ -8,8 +8,8 @@ import { findForeignWords } from '@/lib/html-gate';
 
 /** JSON 답을 받는다. 모델을 바꿔 가며 시도하고, 실패하면 어느 단계·모델에서 무슨 답이 왔는지 남긴다. */
 export async function askJson<T>(prompt: string, check: (v: T) => string | null, stage = 'ai'): Promise<T> {
-  const log: string[] = [];
-  for (const model of ['claude', 'gemini', 'openrouter', 'groq']) {
+  const log: string[] = []; // 2026-12-19 사용자 요청: 인포데믹은 올라마부터(deepseek-v4.1-flash → Gemini → OpenRouter → Groq)
+  for (const model of ['deepseek-v4.1-flash', 'gemini', 'openrouter', 'groq']) {
     try {
       const raw = await generateText(prompt, model, undefined, undefined, undefined, undefined, { multilingual: true });
       const s = raw.replace(/```(?:json)?/gi, '');
@@ -98,7 +98,7 @@ function parseDraft(raw: string): Draft | string {
 /** 텍스트 답을 받아 파서로 검증한다. 모델을 바꿔 가며 시도하고 실패 이유를 모두 남긴다. */
 async function askParsed<T>(prompt: string, parse: (raw: string) => T | string, stage: string): Promise<T> {
   const log: string[] = [];
-  for (const model of ['claude', 'gemini', 'openrouter', 'groq']) {
+  for (const model of ['deepseek-v4.1-flash', 'gemini', 'openrouter', 'groq']) {
     try {
       const raw = await generateText(prompt, model, undefined, undefined, undefined, undefined, { multilingual: true });
       const r = parse(raw);

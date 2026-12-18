@@ -160,7 +160,7 @@ export async function runKeywordAuto(
   // 로컬 모델이 가끔 프롬프트의 '(단락1…)'·'[뉴스1]' 표기를 그대로 베껴 게이트에 걸림 → 슬롯을 버리지 않고 최대 3회 재생성
   let title = keyword, meta = '', content = '';
   for (let attempt = 0; attempt < 3; attempt++) {
-    const rawText = cleanWatermarks(await generateText(buildTwentiesPrompt(keyword, sources), 'qwen3', undefined, undefined, undefined, undefined, { ollamaOnly: true }));
+    const rawText = cleanWatermarks(await generateText(buildTwentiesPrompt(keyword, sources), 'groq', undefined, undefined, undefined, undefined, { ollamaOnly: true }));
     meta = rawText.match(/###\s*메타설명\s*\n([^\n]+)/)?.[1]?.trim() || '';
     title = rawText.match(/###\s*제목\s*\n([^\n]+)/)?.[1]?.trim() || rawText.match(/===TITLE===\s*([^\n=<]+)/)?.[1]?.trim() || keyword;
     content = rawText.match(/###\s*본문\s*\n([\s\S]+)$/)?.[1]?.trim() || rawText.match(/===(?:BODY|CONTENT)===\s*([\s\S]+?)(?====[A-Z0-9]+===|$)/)?.[1]?.trim() || rawText.replace(/===TITLE===[^\n<]*/g, '').replace(/===[A-Z0-9]+===/g, '');

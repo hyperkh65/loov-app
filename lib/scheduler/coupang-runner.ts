@@ -246,7 +246,7 @@ ${reviewBlock}
   // 실측: 고정 'groq' 모델로는 어색한 문장·외국어 혼입이 잦았다. 일반 블로그 본문과 같은 무료 스택을 쓴다 —
   // 'qwen3'(기본)이면 Ollama Cloud → NVIDIA nemotron → OpenRouter 무료 모델 순(lib/auto-blog-ai.ts). 이 서버엔 Claude 키가 없다.
   // 외국어 혼입은 아래 cleanForeignWords·stripStrayLatinWords(태국어·한자 포함)가 마지막에 걸러낸다.
-  const aiText = await generateText(prompt, aiModel && aiModel !== 'claude' ? aiModel : 'qwen3');
+  const aiText = await generateText(prompt, aiModel && aiModel !== 'claude' ? aiModel : 'groq'); // 2026-12-19 사용자 요청: 쿠팡은 Groq부터
   let title = stripMarkerArtifacts(getSection(aiText, 'TITLE', ['TITLE', 'CONTENT']) || '');
   let rawContent = getSection(aiText, 'CONTENT', ['TITLE', 'CONTENT']);
 

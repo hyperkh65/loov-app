@@ -28,7 +28,7 @@ function parseJson<T>(raw: string): T {
 
 export async function askJson<T>(prompt: string, check: (v: T) => string | null): Promise<T> {
   let last = '';
-  for (const model of ['gemini', 'openrouter', 'groq']) {
+  for (const model of ['groq', 'gemini', 'openrouter']) { // 2026-12-19 사용자 요청: 테크허브는 Groq부터
     try {
       const v = parseJson<T>(await ask(prompt, model));
       const bad = check(v);

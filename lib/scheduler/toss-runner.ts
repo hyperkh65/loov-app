@@ -51,7 +51,7 @@ async function buildCaption(p: TossProduct, angle: ContentAngle): Promise<string
       (p.originalPrice > p.displayPrice ? ` (정가 ${p.originalPrice.toLocaleString()}원, ${discount})` : '') + `\n` +
       `${reviewLine}\n${endLine ? `마감: ${endLine}\n` : ''}\n` +
       `${PRODUCT_HOOK_GUIDE}\n\n마지막에 링크/해시태그는 넣지 마(따로 붙일 거임). 본문만 출력해. 반드시 한국어로만.`,
-      'sns',
+      'groq', // 2026-12-19 사용자 요청: 토스는 Groq부터(실패하면 나머지 provider로 이어서 폴백)
     )).trim();
     if (caption) return caption;
   } catch { /* 폴백으로 진행 */ }

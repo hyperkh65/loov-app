@@ -172,7 +172,7 @@ ${refBlock}
     assertPublishableHtml(title, content);
     return { title, content, foreign: findForeignWords(content) };
   };
-  let out = build(await generateText(prompt, 'qwen3', undefined, undefined, undefined, undefined, { ollamaOnly: true }));
+  let out = build(await generateText(prompt, 'groq', undefined, undefined, undefined, undefined, { ollamaOnly: true }));
   // Groq(Qwen)가 외국어를 섞으면 OpenRouter로 1회 재생성
   if (out.foreign.length) out = build(await generateText(prompt, 'openrouter'));
   // 그래도 남으면 걸린 단어만 지목해서 한국어로 고쳐 쓰게 1회 수선 (같은 프롬프트 재생성은 같은 단어를 또 흘림)
