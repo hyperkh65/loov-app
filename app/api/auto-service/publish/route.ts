@@ -1,4 +1,5 @@
 import { isTwoDays, pickWpCategory, relatedPostsBox } from '@/lib/wp-category';
+import { findCrossSiteLink, appendCrossLink } from '@/lib/internal-crosslink';
 import { NextRequest, NextResponse } from 'next/server';
 import { createClient, createAdminClient } from '@/lib/supabase-server';
 import { generateText } from '@/lib/auto-blog-ai';
@@ -448,7 +449,11 @@ export async function POST(req: NextRequest) {
               ? (Number(wp_category_id) || await pickWpCategory(site.site_url, pubTitle, pubContent))
               : await resolveTermId(site.site_url, auth, DEFAULT_CATEGORY, 'categories');
 
-            if (isTwoDays(site.site_url) && catId) wpContent += await relatedPostsBox(site.site_url, catId);
+            if (isTwoDays(site.site_url)) {
+              // 관련 글: 제목 핵심어가 겹치는 글 5개 + 자매 사이트 관련 글 1개(아보다와 같은 방식)
+              wpContent += await relatedPostsBox(site.site_url, catId, pubTitle);
+              wpContent = appendCrossLink(wpContent, await findCrossSiteLink(site.site_url, pubTitle).catch(() => null));
+            }
 
             // 4. 포스트 발행
             // slug: focus_keyword 기반으로 생성 (WordPress 자동 slug 잘림 방지)

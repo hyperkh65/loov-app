@@ -10,6 +10,7 @@ import { pickKeywordForUser, pickFromKeywordList, pickDynamicKeywordByCategory, 
 import { generateBlogContent } from '@/lib/blog-content-generator';
 import { submitToIndexNow } from '@/lib/indexnow';
 import { findCrossSiteLink, appendCrossLink } from '@/lib/internal-crosslink';
+import { relatedPostsBox } from '@/lib/wp-category';
 import { publishToWordpressCom } from '@/lib/wordpress-com';
 import { publishToGithubPages } from '@/lib/github-pages-blog';
 import { postToPlatformWithMedia, postCommentOnOwnPost, waitThreadsPostAccessible } from '@/lib/sns/platforms-server';
@@ -414,7 +415,8 @@ export async function runBlogAuto(schedule: Schedule, manual?: { keyword: string
       // 외부 백링크(핀터레스트/미디엄)가 정책상 막혀서, LOOV 소유 사이트끼리라도
       // 상호링크를 걸어 체류시간/내부 SEO 신호를 확보 — 실패해도 발행은 진행
       const crossLink = await findCrossSiteLink(wpUrl, keyword).catch(() => null);
-      const contentWithLink = appendCrossLink(content, crossLink);
+      const related = isTwoDays(wpUrl) ? await relatedPostsBox(wpUrl, 0, title).catch(() => '') : '';
+      const contentWithLink = appendCrossLink(content + related, crossLink);
       publishedUrl = (await publishToWordPress(wpUrl, wpUser, wpPass, title, contentWithLink, imageUrl, 'publish', { bypassSlot: slotReserved })).link;
     }
   } catch (e) {

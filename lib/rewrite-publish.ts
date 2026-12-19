@@ -19,6 +19,7 @@ import { publishToWordpressCom } from '@/lib/wordpress-com';
 import { publishToGithubPages } from '@/lib/github-pages-blog';
 import { publishToPinterest } from '@/lib/pinterest-publish';
 import { findCrossSiteLink, appendCrossLink } from '@/lib/internal-crosslink';
+import { isTwoDays, relatedPostsBox } from '@/lib/wp-category';
 import { pickRotatedAccount, logSnsPost, isTwodaysUrl } from '@/lib/sns/account-rotation';
 import { buildBrandCards } from '@/lib/sns/brand-cards';
 import { postLinkComment } from '@/lib/sns/link-comment';
@@ -202,7 +203,9 @@ export async function publishRewrittenArticle(
         // 외부 백링크(핀터레스트/미디엄)가 정책상 막혀서, LOOV 소유 사이트끼리라도
         // 상호링크를 걸어 체류시간/내부 SEO 신호를 확보 — 실패해도 발행 자체는 진행
         const crossLink = await findCrossSiteLink(target.site_url, article.title).catch(() => null);
-        const contentWithLink = appendCrossLink(article.content, crossLink);
+        // 투데이즈는 제목 핵심어가 겹치는 관련 글 5개를 먼저 붙인다(2026-12-19 사용자 요청)
+        const related = isTwoDays(target.site_url) ? await relatedPostsBox(target.site_url, 0, article.title).catch(() => '') : '';
+        const contentWithLink = appendCrossLink(article.content + related, crossLink);
         const wpResult = await publishToWordPress(
           target.site_url, target.wp_username, target.app_password,
           article.title, contentWithLink, article.representative_image_url, 'publish',

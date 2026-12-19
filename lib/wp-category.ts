@@ -87,11 +87,42 @@ export async function pickWpCategory(siteUrl: string, title: string, text = ''):
   } catch { return ABODA; }
 }
 
-export async function relatedPostsBox(siteUrl: string, catId: number): Promise<string> {
+type RelPost = { link: string; title: { rendered: string } };
+const GENERIC = new Set(['방법', '이유', '정리', '총정리', '후기', '현실', '가능', '이후', '조건', '확인', '관련', '대상', '사건', '논란', '실제', '기준', '최대', '최소', '이상', '이하']);
+const stripTags = (s: string) => s.replace(/<[^>]+>/g, '')
+  .replace(/&#(\d+);/g, (_, n) => String.fromCodePoint(Number(n))).replace(/&quot;/g, '"').replace(/&amp;/g, '&').replace(/&lt;/g, '<').replace(/&gt;/g, '>');
+const normTitle = (s: string) => stripTags(s).replace(/\s+/g, '').toLowerCase();
+
+// 제목 핵심어로 2days 글을 검색해 겹치는 단어가 많은 순으로 고르고, 모자라면 같은 카테고리 최신 글로 채운다.
+// (예전: 같은 카테고리 최신 3개 — 주제가 안 맞아 클릭이 안 나옴. 2026-12-19 사용자 요청: 관련 글 더 넣기)
+export async function relatedPostsBox(siteUrl: string, catId: number | null, title = '', count = 5): Promise<string> {
+  const base = siteUrl.replace(/\/$/, '');
+  const get = async (qs: string): Promise<RelPost[]> => {
+    try {
+      const r = await fetch(`${base}/wp-json/wp/v2/posts?${qs}&_fields=link,title&status=publish`, { signal: AbortSignal.timeout(8000) });
+      const j = await r.json();
+      return Array.isArray(j) ? j as RelPost[] : [];
+    } catch { return []; }
+  };
   try {
-    const r = await fetch(`${siteUrl.replace(/\/$/, '')}/wp-json/wp/v2/posts?categories=${catId}&per_page=3&_fields=link,title`, { signal: AbortSignal.timeout(8000) });
-    const posts = (await r.json()) as Array<{ link: string; title: { rendered: string } }>;
-    if (!Array.isArray(posts) || !posts.length) return '';
-    return `<h2>함께 읽으면 좋은 글</h2><ul>${posts.map(p => `<li><a href="${p.link}">${p.title.rendered.replace(/<[^>]+>/g, '')}</a></li>`).join('')}</ul>`;
+    const words = [...new Set(stripTags(title).split(/[^0-9A-Za-z가-힣]+/).filter(w => w.length >= 2 && !/^\d+$/.test(w) && !GENERIC.has(w)))].slice(0, 4);
+    const [bySearch, byCat] = await Promise.all([
+      Promise.all(words.map(w => get(`search=${encodeURIComponent(w)}&per_page=10`))),
+      catId ? get(`categories=${catId}&per_page=${count}`) : Promise.resolve([] as RelPost[]),
+    ]);
+    const score = new Map<string, { p: RelPost; n: number }>();
+    for (const p of bySearch.flat()) {
+      const t = stripTags(p.title.rendered);
+      const n = words.filter(w => t.includes(w)).length;
+      if (n) score.set(p.link, { p, n });
+    }
+    // 자기 자신(같은 제목)과 제목이 같은 중복 글은 제외한다
+    const seen = new Set<string>([normTitle(title)]);
+    const picked: RelPost[] = [];
+    const add = (p: RelPost) => { const k = normTitle(p.title.rendered); if (picked.length < count && !seen.has(k)) { seen.add(k); picked.push(p); } };
+    [...score.values()].sort((a, b) => b.n - a.n).forEach(x => add(x.p));
+    byCat.forEach(add);
+    if (!picked.length) return '';
+    return `<h2>함께 읽으면 좋은 글</h2><ul>${picked.map(p => `<li><a href="${p.link}">${stripTags(p.title.rendered)}</a></li>`).join('')}</ul>`;
   } catch { return ''; }
 }
