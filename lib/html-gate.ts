@@ -190,8 +190,18 @@ export function findRewriteProblem(html: string): string | null {
   if (/[\u3040-\u30ff\u3400-\u4dbf\u4e00-\u9fff]{2,}/.test(text)) return '본문에 한자·가나가 섞임';
   const fw = findForeignWords(text);
   if (fw.length) return `영어 단어가 섞임: ${fw.slice(0, 4).join(', ')}`;
+  // 모델 응답이 중간에 끊긴 글(deepseek-v4.1-flash가 531~1,600자에서 문장 중간에 끊긴 채 발행된 사례, 2026-12-22)을 거른다:
+  // 본문이 너무 짧거나, 마지막이 문장 끝맺음(마침표·종결 어미)이 아니면 걸려서 다른 모델로 다시 쓴다.
+  const plain = text.replace(/\s+/g, ' ').trim();
+  if (plain.length < REWRITE_MIN_TEXT) return `본문이 너무 짧음(${plain.length}자) — 모델 응답이 끊겼을 수 있음`;
+  if (!REWRITE_END_OK_RE.test(plain)) return `문장이 끝나지 않고 끊김: …${plain.slice(-14)}`;
   return null;
 }
+
+/** 리라이트 본문 최소 길이(보이는 글자 기준). gemma4:31b 실측 최소 2,541자 / 끊긴 deepseek 글은 531~1,619자였다 */
+export const REWRITE_MIN_TEXT = 2000;
+/** 마지막 글자가 마침표·물음표·닫는 따옴표/괄호이거나 종결 어미(다·요·죠·까·네)면 끝난 글로 본다 */
+export const REWRITE_END_OK_RE = /(?:[.!?…~)\]"'”’」』]|[다요죠까네])$/;
 
 /** 품질 검사에 걸린 리라이트 글을 "버리지 않고" 고친다: 전각부호·외국어 단어가 든 문장만 지우고 나머지는 그대로 둔다(발행률 유지용) */
 export function repairRewriteHtml(html: string): { html: string; removed: number } {
